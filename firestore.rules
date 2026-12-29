@@ -1,0 +1,52 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Haupthandy: angemeldet mit dem Passwort des Hauptkontos.
+    function haupt() {
+      return request.auth != null && request.auth.token.email == 'ausgaben@example.com';
+    }
+    function geraet() {
+      return get(/databases/$(database)/documents/devices/$(request.auth.uid)).data;
+    }
+    // Weitere Handys: nur, wenn das Haupthandy sie freigegeben hat.
+    function frei() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/devices/$(request.auth.uid))
+        && geraet().ok == true;
+    }
+    // Jeder nur in seinen Bereich. Das Haupthandy gehört zu b1, dem ersten Bereich.
+    function darf(bereich) {
+      return (haupt() && bereich == 'b1') || (frei() && bereich in geraet().areas);
+    }
+
+    // Beträge: verschlüsselt, und nur für Geräte dieses Bereichs. Alte Stände können neue nicht überschreiben.
+    match /daten/{bereich}/blatt/{blatt} {
+      allow read: if darf(bereich);
+      allow create: if darf(bereich) && blatt in ['gesamt', 'olb', 'meta'] && request.resource.data.rev == 1;
+      allow update: if darf(bereich) && request.resource.data.rev == resource.data.rev + 1;
+    }
+    // Schlüssel eines Bereichs, selbst mit Passwort verschlüsselt.
+    // Das Haupthandy darf ihn ändern, damit es ein vergessenes Passwort zurücksetzen kann.
+    match /schluessel/{bereich} {
+      allow get: if darf(bereich) || haupt();
+      allow create: if darf(bereich);
+      allow update: if (darf(bereich) || haupt()) && request.resource.data.m == resource.data.m;
+    }
+    // Namen der Bereiche und Masterschlüssel
+    match /app/{id} {
+      allow get: if haupt() || frei();
+      allow create, update: if haupt();
+    }
+    match /devices/{uid} {
+      allow get: if haupt() || (request.auth != null && request.auth.uid == uid);
+      allow list, update, delete: if haupt();
+      // Ein neues Handy darf sich nur selbst eintragen, und nur als "noch nicht freigegeben".
+      allow create: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'code', 'ok', 'at'])
+        && request.resource.data.ok == false
+        && request.resource.data.name is string && request.resource.data.name.size() <= 40
+        && request.resource.data.code is string && request.resource.data.code.size() == 4
+        && request.resource.data.at is number;
+    }
+  }
+}
